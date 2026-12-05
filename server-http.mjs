@@ -9,6 +9,7 @@
 
 import express from 'express';
 import { HomeBrokerClient, homeToolNames, loadHomeBrokerConfig, loadHomeInventory } from './home-broker.mjs';
+import { UnifiedSSHClient } from './unified-ssh.mjs';
 import cors from 'cors';
 import { homedir } from 'os';
 import { chmod, readFile } from 'fs/promises';
@@ -956,9 +957,9 @@ function createMCPServer(sshClient) {
             required: ["hostAlias", "commands"],
           },
         },
-      ].filter(tool => !(sshClient instanceof HomeBrokerClient) || homeToolNames.has(tool.name)).map(tool => {
-        if (!(sshClient instanceof HomeBrokerClient)) return tool;
-        if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command through the isolated Home Broker, using a dedicated service SSH certificate. No direct device SSH or credential fallback."};
+      ].filter(tool => !(sshClient instanceof UnifiedSSHClient) || homeToolNames.has(tool.name)).map(tool => {
+        if (!(sshClient instanceof UnifiedSSHClient)) return tool;
+        if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command on the resolved SSH target. Use its qualifiedAlias when the target name occurs in more than one realm."};
         if (tool.name === "listKnownHosts") return {...tool, description:"Lists the Home YAML inventory and shows which targets the Broker permits. Use qualifiedAlias for command execution."};
         return tool;
       }),
@@ -968,7 +969,7 @@ function createMCPServer(sshClient) {
   // Handler for tool calls
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
-    if (sshClient instanceof HomeBrokerClient && !homeToolNames.has(name)) throw new Error("Tool unavailable in isolated Home Broker mode");
+    if (sshClient instanceof UnifiedSSHClient && !homeToolNames.has(name)) throw new Error("Tool unavailable in isolated Home Broker mode");
     debugLog(`Received callTool request for tool: ${name}`);
 
     if (!args && !["listKnownHosts", "accessStatus", "listAdhocHosts"].includes(name)) {
@@ -1142,10 +1143,12 @@ async function main() {
     const homeInventory = HOME_BROKER_CONFIG && process.env.MCP_SSH_HOME_YAML_INVENTORY === 'true'
       ? await loadHomeInventory(process.env.CREDENTIALS_DIRECTORY) : undefined;
     const sshClient = HOME_BROKER_CONFIG
-      ? new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG), {
-          requestID: () => homeRequestContext.getStore(),
-          inventory: homeInventory,
-        })
+      ? new UnifiedSSHClient(new Map([['homelab',
+          new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG), {
+            requestID: () => homeRequestContext.getStore(),
+            inventory: homeInventory,
+          }),
+        ]]))
       : new SSHClient();
 
     debugLog("Creating MCP server...");
