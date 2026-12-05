@@ -8,10 +8,12 @@
  */
 
 import express from 'express';
-import { HomeBrokerClient, homeToolNames, loadHomeBrokerConfig } from './home-broker.mjs';
+import { HomeBrokerClient, homeToolNames, loadHomeBrokerConfig, loadHomeInventory } from './home-broker.mjs';
+import { UnifiedSSHClient } from './unified-ssh.mjs';
 import cors from 'cors';
 import { homedir } from 'os';
-import { readFile } from 'fs/promises';
+import { chmod, readFile } from 'fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { createRequire } from 'module';
@@ -28,6 +30,7 @@ const { promisify } = require('util');
 const sshConfig = require('ssh-config');
 
 const execFileAsync = promisify(execFile);
+const homeRequestContext = new AsyncLocalStorage();
 
 // Import MCP components
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
@@ -954,10 +957,10 @@ function createMCPServer(sshClient) {
             required: ["hostAlias", "commands"],
           },
         },
-      ].filter(tool => !(sshClient instanceof HomeBrokerClient) || homeToolNames.has(tool.name)).map(tool => {
-        if (!(sshClient instanceof HomeBrokerClient)) return tool;
-        if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command through the isolated Home Broker, using a dedicated service SSH certificate. No direct device SSH or credential fallback."};
-        if (tool.name === "listKnownHosts") return {...tool, description:"Lists the curated Home Broker inventory."};
+      ].filter(tool => !(sshClient instanceof UnifiedSSHClient) || homeToolNames.has(tool.name)).map(tool => {
+        if (!(sshClient instanceof UnifiedSSHClient)) return tool;
+        if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command on the resolved SSH target. Use its qualifiedAlias when the target name occurs in more than one realm."};
+        if (tool.name === "listKnownHosts") return {...tool, description:"Lists the Home YAML inventory and shows which targets the Broker permits. Use qualifiedAlias for command execution."};
         return tool;
       }),
     };
@@ -966,7 +969,7 @@ function createMCPServer(sshClient) {
   // Handler for tool calls
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
-    if (sshClient instanceof HomeBrokerClient && !homeToolNames.has(name)) throw new Error("Tool unavailable in isolated Home Broker mode");
+    if (sshClient instanceof UnifiedSSHClient && !homeToolNames.has(name)) throw new Error("Tool unavailable in isolated Home Broker mode");
     debugLog(`Received callTool request for tool: ${name}`);
 
     if (!args && !["listKnownHosts", "accessStatus", "listAdhocHosts"].includes(name)) {
@@ -1137,10 +1140,18 @@ async function main() {
 
     // Create SSH client instance
     debugLog("Initializing SSH client...");
-    const sshClient = HOME_BROKER_CONFIG ? new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG)) : new SSHClient();
+    const homeInventory = HOME_BROKER_CONFIG && process.env.MCP_SSH_HOME_YAML_INVENTORY === 'true'
+      ? await loadHomeInventory(process.env.CREDENTIALS_DIRECTORY) : undefined;
+    const sshClient = HOME_BROKER_CONFIG
+      ? new UnifiedSSHClient(new Map([['homelab',
+          new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG), {
+            requestID: () => homeRequestContext.getStore(),
+            inventory: homeInventory,
+          }),
+        ]]))
+      : new SSHClient();
 
     debugLog("Creating MCP server...");
-    const mcpServer = createMCPServer(sshClient);
 
     // Health check endpoints (primary: /healthz)
     app.get('/healthz', (req, res) => {
@@ -1155,28 +1166,45 @@ async function main() {
     // - POST /    : JSON-RPC over HTTP with streaming responses (chunked)
     // - GET  /    : SSE stream when client sends Accept: text/event-stream
     // - DELETE /  : Close stream/session (when applicable)
-    const transport = new StreamableHTTPServerTransport({
-      // Stateless mode fits proxy/load-balancer friendly patterns; set to undefined.
-      // For stateful sessions with resumability, provide a generator, e.g., () => crypto.randomUUID()
+    const newTransport = () => new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
-
-    await mcpServer.connect(transport);
+    let sharedTransport;
+    if (!HOME_BROKER_CONFIG) {
+      sharedTransport = newTransport();
+      await createMCPServer(sshClient).connect(sharedTransport);
+    }
 
     app.all('/', async (req, res) => {
       try {
-        await transport.handleRequest(req, res, req.body);
+        if (sharedTransport) {
+          await sharedTransport.handleRequest(req, res, req.body);
+          return;
+        }
+
+        // JSON-RPC IDs belong to one client. Request-local transports prevent
+        // concurrent callers that use the same ID from sharing a response.
+        const transport = newTransport();
+        const server = createMCPServer(sshClient);
+        res.once('close', () => {
+          void server.close().catch(error => debugLog(`Home transport cleanup: ${error.message}`));
+        });
+        await server.connect(transport);
+        await homeRequestContext.run(req.get('x-home-request-id'),
+          () => transport.handleRequest(req, res, req.body));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         debugLog(`Transport error handling ${req.method} ${req.url}: ${msg}`);
-        res.status(500).json({ jsonrpc: '2.0', error: { code: -32000, message: msg }, id: null });
+        if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', error: { code: -32000, message: msg }, id: null });
+        else res.destroy();
       }
     });
 
     // Start the server
-    const started = () => {
+    const started = async () => {
       if (HOME_BROKER_SOCKET) {
+        if (process.env.MCP_SSH_HOME_BROKER_GROUP_ACCESS === "true") await chmod(HOME_BROKER_SOCKET, 0o660);
         console.log('Isolated Home Broker MCP running on a private Unix socket');
         return;
       }
