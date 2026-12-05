@@ -14,7 +14,7 @@ MCP_SSH_HOME_BROKER_CONFIG to the operator-managed JSON file. Schema:
       "version": 1,
       "endpoint": "127.0.0.1",
       "port": 2223,
-      "principal": "home-access-owner",
+      "principal": "home-ssh-mcp",
       "keyFile": "/path/to/operator/private-key",
       "certificateFile": "/path/to/operator/short-lived-cert.pub",
       "knownHostsFile": "/path/to/pinned-broker-known-hosts",
@@ -37,3 +37,19 @@ identity and certificate renewal are configured. Health and inventory
 tests do not need a device credential or certificate. Do not expose this
 socket through a gateway until the gateway's caller authorization has been
 verified independently.
+
+
+## Automated certificate lifecycle
+
+The signing identity is separate from the owner principal. A dedicated
+AppRole may only sign ssh-user-ca/sign/home-ssh-mcp and manage its own token.
+The Vault Agent handles reauthentication and a systemd timer checks the
+certificate every five minutes. It requests a 55-minute user certificate
+when fewer than 30 minutes remain, validates the public key, CA fingerprint,
+principal and bounded lifetime, and installs the public certificate atomically.
+A failed renewal preserves the previous certificate until it expires.
+No network device password is read by this lifecycle. The role_id and
+secret_id are provisioned out of band in the protected sign-auth directory.
+Neither this service nor its certificate gives device authorization on its
+own: the broker policy must separately grant the service principal access,
+and a verified caller authorization boundary is required before exposure.

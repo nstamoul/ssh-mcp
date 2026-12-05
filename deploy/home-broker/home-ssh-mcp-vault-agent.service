@@ -1,0 +1,26 @@
+[Unit]
+Description=Home SSH MCP certificate-only Vault Agent
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/home-ssh-mcp/sign-auth/role_id
+ConditionPathExists=/etc/home-ssh-mcp/sign-auth/secret_id
+
+[Service]
+Type=simple
+User=home-ssh-mcp
+Group=home-ssh-mcp
+RuntimeDirectory=home-ssh-mcp-vault
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/home-ssh-mcp-vault
+ExecStart=/usr/local/bin/vault agent -config=/etc/home-ssh-mcp/sign-agent.hcl
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

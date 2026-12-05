@@ -1,5 +1,5 @@
-// Home-only client transport. No Vault secret reads or signing identity
-// provisioning. An operator supplies a short-lived certificate out of band.
+// Home-only client transport. No device-secret or signing-token access.
+// The separate certificate lifecycle service supplies the local identity.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, statSync } from 'node:fs';
@@ -15,7 +15,7 @@ export function loadHomeBrokerConfig(path) {
   const d=JSON.parse(readFileSync(path,'utf8'));
   const keys=['version','endpoint','port','principal','keyFile','certificateFile','knownHostsFile','hosts'];
   if (Object.keys(d).some(k=>!keys.includes(k)) || d.version!==1 ||
-      d.endpoint!=='127.0.0.1' || d.port!==2223 || d.principal!=='home-access-owner') throw new Error('Invalid isolated Home Broker configuration');
+      d.endpoint!=='127.0.0.1' || d.port!==2223 || d.principal!=='home-ssh-mcp') throw new Error('Invalid isolated Home Broker configuration');
   for(const key of ['keyFile','certificateFile','knownHostsFile']) {
     if(typeof d[key]!=='string'||!isAbsolute(d[key])||/[\r\n\0]/.test(d[key])) throw new Error('Invalid Home Broker identity file path');
   }
@@ -49,10 +49,10 @@ export class HomeBrokerClient {
   async listKnownHosts(){return this.cfg.hosts.map(h=>({...h,realm:'homelab',auth:'broker-certificate',source:'home-broker'}));}
   async getHostInfo(alias){return (await this.listKnownHosts()).find(h=>h.alias===alias||h.hostname===alias)||null;}
   async accessStatus(renew){
-    if(renew) return {realm:'homelab',error:'Certificate renewal requires the operator identity; this transport cannot issue certificates.'};
+    if(renew) return {realm:'homelab',error:'Certificate renewal is managed by the independent systemd service.'};
     let identityReady=false;
     try{identityReady=this.filesReady();}catch{}
-    return {realm:'homelab',endpoint:this.cfg.endpoint,port:this.cfg.port,identityFilesPresent:identityReady,autoRenew:false,liveAuthenticationVerified:false};
+    return {realm:'homelab',endpoint:this.cfg.endpoint,port:this.cfg.port,identityFilesPresent:identityReady,renewalMode:'systemd-timer',liveAuthenticationVerified:false};
   }
   filesReady(){
     return [this.cfg.keyFile,this.cfg.certificateFile,this.cfg.knownHostsFile].every(f=>this.stat(f).isFile()) && (this.stat(this.cfg.keyFile).mode&0o077)===0;
@@ -60,8 +60,8 @@ export class HomeBrokerClient {
   async runRemoteCommand(alias,command){
     let args;
     try{args=homeBrokerArgs(this.cfg,alias,command);}catch(e){return invalid('invalid_request',e.message);}
-    try{if(!this.filesReady()) return invalid('identity_unavailable','Operator certificate or pinned host key files unavailable.');}
-    catch{return invalid('identity_unavailable','Operator certificate or pinned host key files unavailable.');}
+    try{if(!this.filesReady()) return invalid('identity_unavailable','Service certificate or pinned host key files unavailable.');}
+    catch{return invalid('identity_unavailable','Service certificate or pinned host key files unavailable.');}
     try{
       const {stdout,stderr}=await this.exec('/usr/bin/ssh',args,{timeout:75000,maxBuffer:10*1024*1024});
       return {stdout:stdout||'',stderr:stderr||'',code:0,realm};

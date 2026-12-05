@@ -956,7 +956,7 @@ function createMCPServer(sshClient) {
         },
       ].filter(tool => !(sshClient instanceof HomeBrokerClient) || homeToolNames.has(tool.name)).map(tool => {
         if (!(sshClient instanceof HomeBrokerClient)) return tool;
-        if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command through the isolated Home Broker, using an operator-issued SSH certificate. No direct device SSH or credential fallback."};
+        if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command through the isolated Home Broker, using a dedicated service SSH certificate. No direct device SSH or credential fallback."};
         if (tool.name === "listKnownHosts") return {...tool, description:"Lists the curated Home Broker inventory."};
         return tool;
       }),

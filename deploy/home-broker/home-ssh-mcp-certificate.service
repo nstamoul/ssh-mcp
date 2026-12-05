@@ -1,0 +1,20 @@
+[Unit]
+Description=Renew isolated Home SSH MCP certificate
+After=home-ssh-mcp-vault-agent.service
+Requires=home-ssh-mcp-vault-agent.service
+ConditionPathExists=/run/home-ssh-mcp-vault/token
+
+[Service]
+Type=oneshot
+User=home-ssh-mcp
+Group=home-ssh-mcp
+Environment=HOME=/var/lib/home-ssh-mcp
+StateDirectory=home-ssh-mcp
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /opt/home-ssh-mcp/app/renew-certificate.py
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+UMask=0077

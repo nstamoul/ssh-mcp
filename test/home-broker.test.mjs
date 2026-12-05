@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HomeBrokerClient, homeBrokerArgs, homeToolNames } from '../home-broker.mjs';
 
-const cfg={endpoint:'127.0.0.1',port:2223,principal:'home-access-owner',keyFile:'/fixture/key',certificateFile:'/fixture/cert',knownHostsFile:'/fixture/known_hosts',hosts:[{alias:'fixture-switch',hostname:'10.99.99.10',platform:'cisco_ios'}]};
+const cfg={endpoint:'127.0.0.1',port:2223,principal:'home-ssh-mcp',keyFile:'/fixture/key',certificateFile:'/fixture/cert',knownHostsFile:'/fixture/known_hosts',hosts:[{alias:'fixture-switch',hostname:'10.99.99.10',platform:'cisco_ios'}]};
 const stat=()=>({isFile:()=>true,mode:0o600});
 test('curated alias resolves to local broker, never the device address',()=>{
  const args=homeBrokerArgs(cfg,'10.99.99.10','show privilege');
- assert.ok(args.includes('home-access-owner+fixture-switch.homelab'));
+ assert.ok(args.includes('home-ssh-mcp+fixture-switch.homelab'));
  assert.ok(args.includes('StrictHostKeyChecking=yes'));
  assert.ok(args.includes('IdentityAgent=none'));
  assert.ok(!args.includes('10.99.99.10'));
