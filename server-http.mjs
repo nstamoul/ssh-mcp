@@ -1149,7 +1149,6 @@ async function main() {
       : new SSHClient();
 
     debugLog("Creating MCP server...");
-    const mcpServer = createMCPServer(sshClient);
 
     // Health check endpoints (primary: /healthz)
     app.get('/healthz', (req, res) => {
@@ -1164,23 +1163,38 @@ async function main() {
     // - POST /    : JSON-RPC over HTTP with streaming responses (chunked)
     // - GET  /    : SSE stream when client sends Accept: text/event-stream
     // - DELETE /  : Close stream/session (when applicable)
-    const transport = new StreamableHTTPServerTransport({
-      // Stateless mode fits proxy/load-balancer friendly patterns; set to undefined.
-      // For stateful sessions with resumability, provide a generator, e.g., () => crypto.randomUUID()
+    const newTransport = () => new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
-
-    await mcpServer.connect(transport);
+    let sharedTransport;
+    if (!HOME_BROKER_CONFIG) {
+      sharedTransport = newTransport();
+      await createMCPServer(sshClient).connect(sharedTransport);
+    }
 
     app.all('/', async (req, res) => {
       try {
-        await homeRequestContext.run(HOME_BROKER_SOCKET ? req.get('x-home-request-id') : undefined,
+        if (sharedTransport) {
+          await sharedTransport.handleRequest(req, res, req.body);
+          return;
+        }
+
+        // JSON-RPC IDs belong to one client. Request-local transports prevent
+        // concurrent callers that use the same ID from sharing a response.
+        const transport = newTransport();
+        const server = createMCPServer(sshClient);
+        res.once('close', () => {
+          void server.close().catch(error => debugLog(`Home transport cleanup: ${error.message}`));
+        });
+        await server.connect(transport);
+        await homeRequestContext.run(req.get('x-home-request-id'),
           () => transport.handleRequest(req, res, req.body));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         debugLog(`Transport error handling ${req.method} ${req.url}: ${msg}`);
-        res.status(500).json({ jsonrpc: '2.0', error: { code: -32000, message: msg }, id: null });
+        if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', error: { code: -32000, message: msg }, id: null });
+        else res.destroy();
       }
     });
 
