@@ -46,10 +46,38 @@ export function homeBrokerArgs(cfg,alias,command,requestID) {
     '--',cfg.endpoint,command];
 }
 
+export async function loadHomeInventory(credentialsDirectory, execute = run) {
+  if (!isAbsolute(credentialsDirectory)) throw new Error('Invalid Home inventory credential directory');
+  const {stdout} = await execute('/opt/home-access/bin/broker', [
+    'homelab', '-mcp-inventory',
+    '-inventory', credentialsDirectory + '/home-inventory',
+    '-policy', credentialsDirectory + '/home-policy',
+  ], {timeout: 10000, maxBuffer: 8 * 1024 * 1024});
+  const inventory = JSON.parse(stdout);
+  if (!Array.isArray(inventory)) throw new Error('Invalid Home inventory projection');
+  return inventory;
+}
+
 export class HomeBrokerClient {
-  constructor(cfg,{exec=run,stat=statSync,requestID=()=>undefined}={}){this.cfg=cfg;this.exec=exec;this.stat=stat;this.requestID=requestID;}
-  async listKnownHosts(){return this.cfg.hosts.map(h=>({...h,realm:'homelab',auth:'broker-certificate',source:'home-broker'}));}
-  async getHostInfo(alias){return (await this.listKnownHosts()).find(h=>h.alias===alias||h.hostname===alias)||null;}
+  constructor(cfg,{exec=run,stat=statSync,requestID=()=>undefined,inventory=cfg.hosts}={}) {
+    this.cfg = cfg;
+    this.exec = exec;
+    this.stat = stat;
+    this.requestID = requestID;
+    this.inventory = inventory.map(host => ({
+      ...host, qualifiedAlias: 'homelab/' + host.alias,
+      authorized: host.authorized ?? true,
+      realm:'homelab', auth:'broker-certificate', source:'home-broker',
+    }));
+  }
+  async listKnownHosts() { return this.inventory.map(host => ({...host})); }
+  async getHostInfo(alias) {
+    if (typeof alias !== 'string') return null;
+    const target = alias.toLowerCase();
+    const matches = this.inventory.filter(host =>
+      [host.alias, host.qualifiedAlias, host.name, host.hostname].some(value => value?.toLowerCase() === target));
+    return matches.length === 1 ? {...matches[0]} : null;
+  }
   async accessStatus(renew){
     if(renew) return {realm:'homelab',error:'Certificate renewal is managed by the independent systemd service.'};
     let identityReady=false;
@@ -60,8 +88,11 @@ export class HomeBrokerClient {
     return [this.cfg.keyFile,this.cfg.certificateFile,this.cfg.knownHostsFile].every(f=>this.stat(f).isFile()) && (this.stat(this.cfg.keyFile).mode&0o077)===0;
   }
   async runRemoteCommand(alias,command){
+    const host = await this.getHostInfo(alias);
+    if (!host) return invalid('invalid_request','Unknown or ambiguous Home target. Use its qualified alias.');
+    if (!host.authorized) return invalid('access_denied','The Home Broker policy does not grant access to this target.');
     let args;
-    try{args=homeBrokerArgs(this.cfg,alias,command,this.requestID());}catch(e){return invalid('invalid_request',e.message);}
+    try{args=homeBrokerArgs({...this.cfg,hosts:[host]},host.alias,command,this.requestID());}catch(e){return invalid('invalid_request',e.message);}
     try{if(!this.filesReady()) return invalid('identity_unavailable','Service certificate or pinned host key files unavailable.');}
     catch{return invalid('identity_unavailable','Service certificate or pinned host key files unavailable.');}
     try{

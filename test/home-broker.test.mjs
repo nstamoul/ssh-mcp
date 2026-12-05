@@ -29,3 +29,20 @@ test('missing identity fails closed with no invocation or fallback',async()=>{
  assert.equal((await c.runRemoteCommand('fixture-switch','show clock')).error.kind,'identity_unavailable');
  assert.equal((await c.accessStatus(false)).identityFilesPresent,false);
 });
+test('YAML-derived inventory exposes grant status and accepts qualified aliases',async()=>{
+ const inventory=[
+  {...cfg.hosts[0],name:'Fixture Switch',port:22,status:'active',authorized:true},
+  {alias:'visible-only',name:'Visible Only',hostname:'10.99.99.11',platform:'fortinet',port:22,status:'active',authorized:false},
+ ];
+ let calls=0;
+ const client=new HomeBrokerClient(cfg,{inventory,stat,exec:async()=>{calls++;return {stdout:'ok'};}});
+ const hosts=await client.listKnownHosts();
+ assert.deepEqual(hosts.map(host=>[host.qualifiedAlias,host.authorized]),[
+  ['homelab/fixture-switch',true],['homelab/visible-only',false],
+ ]);
+ assert.equal((await client.getHostInfo('Fixture Switch')).alias,'fixture-switch');
+ assert.equal((await client.runRemoteCommand('homelab/fixture-switch','show version')).code,0);
+ assert.equal((await client.runRemoteCommand('visible-only','get system status')).error.kind,'access_denied');
+ assert.equal((await client.runRemoteCommand('shms/fixture-switch','show version')).error.kind,'invalid_request');
+ assert.equal(calls,1);
+});

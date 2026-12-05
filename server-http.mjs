@@ -8,7 +8,7 @@
  */
 
 import express from 'express';
-import { HomeBrokerClient, homeToolNames, loadHomeBrokerConfig } from './home-broker.mjs';
+import { HomeBrokerClient, homeToolNames, loadHomeBrokerConfig, loadHomeInventory } from './home-broker.mjs';
 import cors from 'cors';
 import { homedir } from 'os';
 import { chmod, readFile } from 'fs/promises';
@@ -959,7 +959,7 @@ function createMCPServer(sshClient) {
       ].filter(tool => !(sshClient instanceof HomeBrokerClient) || homeToolNames.has(tool.name)).map(tool => {
         if (!(sshClient instanceof HomeBrokerClient)) return tool;
         if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command through the isolated Home Broker, using a dedicated service SSH certificate. No direct device SSH or credential fallback."};
-        if (tool.name === "listKnownHosts") return {...tool, description:"Lists the curated Home Broker inventory."};
+        if (tool.name === "listKnownHosts") return {...tool, description:"Lists the Home YAML inventory and shows which targets the Broker permits. Use qualifiedAlias for command execution."};
         return tool;
       }),
     };
@@ -1139,7 +1139,14 @@ async function main() {
 
     // Create SSH client instance
     debugLog("Initializing SSH client...");
-    const sshClient = HOME_BROKER_CONFIG ? new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG), { requestID: () => homeRequestContext.getStore() }) : new SSHClient();
+    const homeInventory = HOME_BROKER_CONFIG && process.env.MCP_SSH_HOME_YAML_INVENTORY === 'true'
+      ? await loadHomeInventory(process.env.CREDENTIALS_DIRECTORY) : undefined;
+    const sshClient = HOME_BROKER_CONFIG
+      ? new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG), {
+          requestID: () => homeRequestContext.getStore(),
+          inventory: homeInventory,
+        })
+      : new SSHClient();
 
     debugLog("Creating MCP server...");
     const mcpServer = createMCPServer(sshClient);
