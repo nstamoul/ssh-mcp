@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "endpoint": "127.0.0.1",
+  "port": 2223,
+  "principal": "home-access-owner",
+  "keyFile": "/var/lib/home-ssh-mcp/identity/id_ed25519",
+  "certificateFile": "/var/lib/home-ssh-mcp/identity/id_ed25519-cert.pub",
+  "knownHostsFile": "/etc/home-ssh-mcp/known_hosts",
+  "hosts": [{"alias":"c9800","hostname":"10.64.160.120","platform":"cisco_ios"}]
+}

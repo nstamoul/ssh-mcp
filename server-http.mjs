@@ -105,6 +105,11 @@ const HOST = process.env.HOST || '0.0.0.0';
 const DEBUG = process.env.DEBUG === 'true';
 const HOME_BROKER_CONFIG = process.env.MCP_SSH_HOME_BROKER_CONFIG;
 if (HOME_BROKER_CONFIG && HOST !== '127.0.0.1') throw new Error('Home Broker MCP must bind to loopback');
+const HOME_BROKER_SOCKET = process.env.MCP_SSH_HOME_BROKER_SOCKET;
+if (HOME_BROKER_SOCKET && (!HOME_BROKER_CONFIG || HOME_BROKER_SOCKET !== '/run/home-ssh-mcp/mcp.sock')) {
+  throw new Error('Invalid isolated Home Broker MCP socket');
+}
+
 
 // Debug logging function
 function debugLog(message) {
@@ -1170,12 +1175,17 @@ async function main() {
     });
 
     // Start the server
-    const server = app.listen(PORT, HOST, () => {
+    const started = () => {
+      if (HOME_BROKER_SOCKET) {
+        console.log('Isolated Home Broker MCP running on a private Unix socket');
+        return;
+      }
       console.log(`MCP SSH HTTP Server running on http://${HOST}:${PORT}`);
       console.log(`Streamable HTTP endpoint (unified): http://${HOST}:${PORT}/`);
       console.log(`Health check: http://${HOST}:${PORT}/healthz`);
       console.log(`Debug mode: ${DEBUG}`);
-    });
+    };
+    const server = HOME_BROKER_SOCKET ? app.listen(HOME_BROKER_SOCKET, started) : app.listen(PORT, HOST, started);
 
     // Graceful shutdown
     process.on('SIGTERM', () => {

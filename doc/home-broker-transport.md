@@ -28,3 +28,12 @@ Certificate renewal, a distinct authenticated gateway route and the final
 identity mapping are deliberately not provisioned by this branch.
 Do not expose the HTTP listener directly or replace the production MCP.
 The unit tests mock SSH execution; they do not contact network devices.
+
+The local staging service supports MCP_SSH_HOME_BROKER_SOCKET=/run/home-ssh-mcp/mcp.sock,
+with HOST=127.0.0.1. Run it under a dedicated service UID and a mode-0700
+RuntimeDirectory; the HTTP API then has no TCP listener. The identity
+directory is intentionally empty until a separately authorized machine
+identity and certificate renewal are configured. Health and inventory
+tests do not need a device credential or certificate. Do not expose this
+socket through a gateway until the gateway's caller authorization has been
+verified independently.
