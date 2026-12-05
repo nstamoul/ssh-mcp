@@ -1,0 +1,70 @@
+// Home-only client transport. No Vault secret reads or signing identity
+// provisioning. An operator supplies a short-lived certificate out of band.
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+
+const run = promisify(execFile);
+const allowed = new Set(['listKnownHosts', 'getHostInfo', 'accessStatus', 'runRemoteCommand']);
+export const homeToolNames = allowed;
+const realm = Object.freeze({name:'homelab',auth:'broker-certificate',source:'home-broker'});
+const invalid = (kind,message)=>({stdout:'',stderr:message,code:255,error:{kind,message},realm});
+
+export function loadHomeBrokerConfig(path) {
+  const d=JSON.parse(readFileSync(path,'utf8'));
+  const keys=['version','endpoint','port','principal','keyFile','certificateFile','knownHostsFile','hosts'];
+  if (Object.keys(d).some(k=>!keys.includes(k)) || d.version!==1 ||
+      d.endpoint!=='127.0.0.1' || d.port!==2223 || d.principal!=='home-access-owner') throw new Error('Invalid isolated Home Broker configuration');
+  for(const key of ['keyFile','certificateFile','knownHostsFile']) {
+    if(typeof d[key]!=='string'||!isAbsolute(d[key])||/[\r\n\0]/.test(d[key])) throw new Error('Invalid Home Broker identity file path');
+  }
+  if(!Array.isArray(d.hosts)||d.hosts.length===0||d.hosts.length>500) throw new Error('Invalid curated Home Broker inventory');
+  const seen=new Set();
+  for(const h of d.hosts) {
+    if(Object.keys(h).some(k=>!['alias','hostname','platform'].includes(k)) ||
+       !/^[a-z0-9][a-z0-9-]{0,62}$/.test(h.alias) ||
+       typeof h.hostname!=='string'||!/^[0-9a-fA-F:.]+$/.test(h.hostname) ||
+       typeof h.platform!=='string'||seen.has(h.alias)||seen.has(h.hostname)||h.alias===h.hostname) throw new Error('Invalid curated Home Broker host');
+    seen.add(h.alias);seen.add(h.hostname);
+  }
+  return d;
+}
+
+export function homeBrokerArgs(cfg,alias,command) {
+  if(typeof command!=='string'||!command.trim()||command.length>32768||/[\0\r\n]/.test(command)) throw new Error('A single nonempty CLI command is required');
+  const h=cfg.hosts.find(h=>h.alias===alias||h.hostname===alias);
+  if(!h) throw new Error('Host is not in the curated Home Broker inventory');
+  return ['-F','/dev/null','-p',String(cfg.port),'-l',cfg.principal+'+'+h.alias+'.homelab',
+    '-i',cfg.keyFile,'-o','CertificateFile='+cfg.certificateFile,'-o','IdentitiesOnly=yes',
+    '-o','IdentityAgent=none','-o','BatchMode=yes','-o','PreferredAuthentications=publickey',
+    '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+cfg.knownHostsFile,
+    '-o','GlobalKnownHostsFile=/dev/null','-o','UpdateHostKeys=no',
+    '-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-o','ConnectTimeout=10',
+    '--',cfg.endpoint,command];
+}
+
+export class HomeBrokerClient {
+  constructor(cfg,{exec=run,stat=statSync}={}){this.cfg=cfg;this.exec=exec;this.stat=stat;}
+  async listKnownHosts(){return this.cfg.hosts.map(h=>({...h,realm:'homelab',auth:'broker-certificate',source:'home-broker'}));}
+  async getHostInfo(alias){return (await this.listKnownHosts()).find(h=>h.alias===alias||h.hostname===alias)||null;}
+  async accessStatus(renew){
+    if(renew) return {realm:'homelab',error:'Certificate renewal requires the operator identity; this transport cannot issue certificates.'};
+    let identityReady=false;
+    try{identityReady=this.filesReady();}catch{}
+    return {realm:'homelab',endpoint:this.cfg.endpoint,port:this.cfg.port,identityFilesPresent:identityReady,autoRenew:false,liveAuthenticationVerified:false};
+  }
+  filesReady(){
+    return [this.cfg.keyFile,this.cfg.certificateFile,this.cfg.knownHostsFile].every(f=>this.stat(f).isFile()) && (this.stat(this.cfg.keyFile).mode&0o077)===0;
+  }
+  async runRemoteCommand(alias,command){
+    let args;
+    try{args=homeBrokerArgs(this.cfg,alias,command);}catch(e){return invalid('invalid_request',e.message);}
+    try{if(!this.filesReady()) return invalid('identity_unavailable','Operator certificate or pinned host key files unavailable.');}
+    catch{return invalid('identity_unavailable','Operator certificate or pinned host key files unavailable.');}
+    try{
+      const {stdout,stderr}=await this.exec('/usr/bin/ssh',args,{timeout:75000,maxBuffer:10*1024*1024});
+      return {stdout:stdout||'',stderr:stderr||'',code:0,realm};
+    }catch(e){return {stdout:e.stdout||'',stderr:e.stderr||'Home Broker connection failed',code:typeof e.code==='number'?e.code:255,realm};}
+  }
+}

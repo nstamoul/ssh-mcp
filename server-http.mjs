@@ -8,6 +8,7 @@
  */
 
 import express from 'express';
+import { HomeBrokerClient, homeToolNames, loadHomeBrokerConfig } from './home-broker.mjs';
 import cors from 'cors';
 import { homedir } from 'os';
 import { readFile } from 'fs/promises';
@@ -102,6 +103,8 @@ function sanitizeMetadata(metadata) {
 const PORT = process.env.PORT || 3009;
 const HOST = process.env.HOST || '0.0.0.0';
 const DEBUG = process.env.DEBUG === 'true';
+const HOME_BROKER_CONFIG = process.env.MCP_SSH_HOME_BROKER_CONFIG;
+if (HOME_BROKER_CONFIG && HOST !== '127.0.0.1') throw new Error('Home Broker MCP must bind to loopback');
 
 // Debug logging function
 function debugLog(message) {
@@ -946,13 +949,19 @@ function createMCPServer(sshClient) {
             required: ["hostAlias", "commands"],
           },
         },
-      ],
+      ].filter(tool => !(sshClient instanceof HomeBrokerClient) || homeToolNames.has(tool.name)).map(tool => {
+        if (!(sshClient instanceof HomeBrokerClient)) return tool;
+        if (tool.name === "runRemoteCommand") return {...tool, description:"Executes one CLI command through the isolated Home Broker, using an operator-issued SSH certificate. No direct device SSH or credential fallback."};
+        if (tool.name === "listKnownHosts") return {...tool, description:"Lists the curated Home Broker inventory."};
+        return tool;
+      }),
     };
   });
 
   // Handler for tool calls
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
+    if (sshClient instanceof HomeBrokerClient && !homeToolNames.has(name)) throw new Error("Tool unavailable in isolated Home Broker mode");
     debugLog(`Received callTool request for tool: ${name}`);
 
     if (!args && !["listKnownHosts", "accessStatus", "listAdhocHosts"].includes(name)) {
@@ -1123,7 +1132,7 @@ async function main() {
 
     // Create SSH client instance
     debugLog("Initializing SSH client...");
-    const sshClient = new SSHClient();
+    const sshClient = HOME_BROKER_CONFIG ? new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG)) : new SSHClient();
 
     debugLog("Creating MCP server...");
     const mcpServer = createMCPServer(sshClient);
