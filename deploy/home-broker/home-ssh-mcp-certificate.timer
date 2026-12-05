@@ -3,7 +3,9 @@ Description=Check Home SSH MCP certificate every five minutes
 
 [Timer]
 OnBootSec=45s
-OnUnitActiveSec=5min
+# Keep a retry scheduled even when a missing Vault Agent token causes the
+# certificate service to skip its startup condition.
+OnCalendar=*:0/5
 AccuracySec=15s
 Unit=home-ssh-mcp-certificate.service
 
