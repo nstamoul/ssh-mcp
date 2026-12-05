@@ -31,11 +31,13 @@ export function loadHomeBrokerConfig(path) {
   return d;
 }
 
-export function homeBrokerArgs(cfg,alias,command) {
+export function homeBrokerArgs(cfg,alias,command,requestID) {
   if(typeof command!=='string'||!command.trim()||command.length>32768||/[\0\r\n]/.test(command)) throw new Error('A single nonempty CLI command is required');
   const h=cfg.hosts.find(h=>h.alias===alias||h.hostname===alias);
   if(!h) throw new Error('Host is not in the curated Home Broker inventory');
-  return ['-F','/dev/null','-p',String(cfg.port),'-l',cfg.principal+'+'+h.alias+'.homelab',
+  const requestOption = typeof requestID === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(requestID)
+    ? ["-o", "SetEnv=HOME_MCP_REQUEST_ID=" + requestID] : [];
+  return ['-F','/dev/null',...requestOption,'-p',String(cfg.port),'-l',cfg.principal+'+'+h.alias+'.homelab',
     '-i',cfg.keyFile,'-o','CertificateFile='+cfg.certificateFile,'-o','IdentitiesOnly=yes',
     '-o','IdentityAgent=none','-o','BatchMode=yes','-o','PreferredAuthentications=publickey',
     '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+cfg.knownHostsFile,
@@ -45,7 +47,7 @@ export function homeBrokerArgs(cfg,alias,command) {
 }
 
 export class HomeBrokerClient {
-  constructor(cfg,{exec=run,stat=statSync}={}){this.cfg=cfg;this.exec=exec;this.stat=stat;}
+  constructor(cfg,{exec=run,stat=statSync,requestID=()=>undefined}={}){this.cfg=cfg;this.exec=exec;this.stat=stat;this.requestID=requestID;}
   async listKnownHosts(){return this.cfg.hosts.map(h=>({...h,realm:'homelab',auth:'broker-certificate',source:'home-broker'}));}
   async getHostInfo(alias){return (await this.listKnownHosts()).find(h=>h.alias===alias||h.hostname===alias)||null;}
   async accessStatus(renew){
@@ -59,7 +61,7 @@ export class HomeBrokerClient {
   }
   async runRemoteCommand(alias,command){
     let args;
-    try{args=homeBrokerArgs(this.cfg,alias,command);}catch(e){return invalid('invalid_request',e.message);}
+    try{args=homeBrokerArgs(this.cfg,alias,command,this.requestID());}catch(e){return invalid('invalid_request',e.message);}
     try{if(!this.filesReady()) return invalid('identity_unavailable','Service certificate or pinned host key files unavailable.');}
     catch{return invalid('identity_unavailable','Service certificate or pinned host key files unavailable.');}
     try{

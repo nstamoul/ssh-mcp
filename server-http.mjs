@@ -11,7 +11,8 @@ import express from 'express';
 import { HomeBrokerClient, homeToolNames, loadHomeBrokerConfig } from './home-broker.mjs';
 import cors from 'cors';
 import { homedir } from 'os';
-import { readFile } from 'fs/promises';
+import { chmod, readFile } from 'fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { createRequire } from 'module';
@@ -28,6 +29,7 @@ const { promisify } = require('util');
 const sshConfig = require('ssh-config');
 
 const execFileAsync = promisify(execFile);
+const homeRequestContext = new AsyncLocalStorage();
 
 // Import MCP components
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
@@ -1137,7 +1139,7 @@ async function main() {
 
     // Create SSH client instance
     debugLog("Initializing SSH client...");
-    const sshClient = HOME_BROKER_CONFIG ? new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG)) : new SSHClient();
+    const sshClient = HOME_BROKER_CONFIG ? new HomeBrokerClient(loadHomeBrokerConfig(HOME_BROKER_CONFIG), { requestID: () => homeRequestContext.getStore() }) : new SSHClient();
 
     debugLog("Creating MCP server...");
     const mcpServer = createMCPServer(sshClient);
@@ -1166,7 +1168,8 @@ async function main() {
 
     app.all('/', async (req, res) => {
       try {
-        await transport.handleRequest(req, res, req.body);
+        await homeRequestContext.run(HOME_BROKER_SOCKET ? req.get('x-home-request-id') : undefined,
+          () => transport.handleRequest(req, res, req.body));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         debugLog(`Transport error handling ${req.method} ${req.url}: ${msg}`);
@@ -1175,8 +1178,9 @@ async function main() {
     });
 
     // Start the server
-    const started = () => {
+    const started = async () => {
       if (HOME_BROKER_SOCKET) {
+        if (process.env.MCP_SSH_HOME_BROKER_GROUP_ACCESS === "true") await chmod(HOME_BROKER_SOCKET, 0o660);
         console.log('Isolated Home Broker MCP running on a private Unix socket');
         return;
       }
